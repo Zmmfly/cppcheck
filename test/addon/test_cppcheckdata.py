@@ -186,6 +186,37 @@ class TestToken:
         assert tok.isExpandedMacro
         assert tok.macroName == 'ANSWER'
 
+    def test_c11_qualifier_and_alignment_metadata(self, dump_factory):
+        code = '''_Alignas(16) int aligned;
+_Atomic int atomic_value;
+volatile int * volatile_ptr;
+'''
+        cfg = dump_factory.parse(code, extra_args=['--std=c11']).configurations[0]
+        aligned = find_variable(cfg, 'aligned').nameToken
+        atomic_value = find_variable(cfg, 'atomic_value').nameToken
+        volatile_ptr = find_variable(cfg, 'volatile_ptr').nameToken
+
+        assert aligned.alignas == ['16']
+        assert atomic_value.isAtomic
+        assert volatile_ptr.valueType.volatileness != 0
+
+    def test_generic_atomic_qualification_levels(self, dump_factory):
+        code = '''int f(int value)
+{
+    return _Generic(value,
+                    _Atomic int *: 1,
+                    _Atomic(int *): 2,
+                    default: 3);
+}
+'''
+        cfg = dump_factory.parse(code, extra_args=['--std=c11']).configurations[0]
+        associations = [association for association in
+                        cfg.genericSelections[0].associations
+                        if not association.isDefault]
+
+        assert [association.valueType.atomicness
+                for association in associations] == [1, 2]
+
     def test_removed_void_parameter(self, sample_cfg):
         main_tok = find_token(sample_cfg, 'main')
         assert main_tok.next.isRemovedVoidParameter
@@ -298,6 +329,53 @@ class TestToken:
     def test_repr(self, sample_cfg):
         tok = sample_cfg.tokenlist[0]
         assert "str='static'" in repr(tok)
+
+
+class TestGenericSelection:
+    @staticmethod
+    def token_strings(start, end):
+        strings = []
+        token = start
+        while token is not end:
+            assert token is not None
+            strings.append(token.str)
+            token = token.next
+        return strings
+
+    def test_generic_selections(self, dump_factory):
+        code = '''#define arith(X) ( _Generic( (X), int: f_int, default: f_def ) (X) )
+int g(int x) {
+    int y = _Generic( x, int : 1, float : 2 );
+    return arith(y);
+}
+'''
+        cfg = dump_factory.parse(code).configurations[0]
+
+        assert len(cfg.genericSelections) == 2
+        direct, expanded_macro = cfg.genericSelections
+
+        assert self.token_strings(direct.controllingStart, direct.controllingEnd) == ['x']
+        assert direct.selectionEnd.str == ')'
+        assert len(direct.associations) == 2
+        assert [assoc.isDefault for assoc in direct.associations] == [False, False]
+        assert [self.token_strings(assoc.typeStart, assoc.typeEnd)
+                for assoc in direct.associations] == [['int'], ['float']]
+        assert [self.token_strings(assoc.resultStart, assoc.resultEnd)
+                for assoc in direct.associations] == [['1'], ['2']]
+        assert [assoc.valueType.type for assoc in direct.associations] == ['int', 'float']
+
+        assert self.token_strings(expanded_macro.controllingStart,
+                                  expanded_macro.controllingEnd) == ['y']
+        assert expanded_macro.controllingStart.macroArgs.startswith('arith:X:')
+        assert expanded_macro.selectionEnd.str == ')'
+        assert len(expanded_macro.associations) == 2
+        assert [assoc.isDefault for assoc in expanded_macro.associations] == [False, True]
+        assert [self.token_strings(assoc.typeStart, assoc.typeEnd)
+                for assoc in expanded_macro.associations] == [['int'], ['default']]
+        assert [self.token_strings(assoc.resultStart, assoc.resultEnd)
+                for assoc in expanded_macro.associations] == [['f_int'], ['f_def']]
+        assert expanded_macro.associations[0].valueType.type == 'int'
+        assert expanded_macro.associations[1].valueType is None
 
 
 class TestScope:

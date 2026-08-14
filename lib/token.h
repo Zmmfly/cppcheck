@@ -133,6 +133,9 @@ private:
         // If this token came from a macro replacement list, this is the name of that macro
         std::string* mMacroName{};
 
+        // Function-like macro parameter expansion markers.
+        std::string* mMacroArgs{};
+
         // ValueType
         ValueType* mValueType{};
 
@@ -866,6 +869,15 @@ public:
             mImpl->mMacroName = new std::string(std::move(name));
         else
             *mImpl->mMacroName = std::move(name);
+    }
+    const std::string& getMacroArgs() const {
+        return mImpl->mMacroArgs ? *mImpl->mMacroArgs : mEmptyString;
+    }
+    void setMacroArgs(std::string args) {
+        if (!mImpl->mMacroArgs)
+            mImpl->mMacroArgs = new std::string(std::move(args));
+        else
+            *mImpl->mMacroArgs = std::move(args);
     }
 
     template<size_t count>

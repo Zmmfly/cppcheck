@@ -526,6 +526,7 @@ private:
         TEST_CASE(preincrementInLambda); // #13312
 
         TEST_CASE(atomicCast); // #12605
+        TEST_CASE(atomicTypedefQualifier);
         TEST_CASE(constFunctionPtrTypedef); // #12135
 
         TEST_CASE(simplifyPlatformTypes);
@@ -8606,6 +8607,9 @@ private:
         // Microsoft provides alignas in C11.
         ASSERT_EQUALS(expected, tokenizeAndStringify(code, dinit(TokenizeOptions, $.cpp = false)));
         ASSERT_EQUALS(expected, tokenizeAndStringify(code));
+
+        const char c11Code[] = "_Alignas(16) int x;";
+        ASSERT_EQUALS(expected, tokenizeAndStringify(c11Code, dinit(TokenizeOptions, $.cpp = false)));
     }
 
     void dumpAlignas() {
@@ -9091,6 +9095,25 @@ private:
                             "    return atomic_fetch_add((_Atomic(unsigned int) *)ptr, v) + v;\n"
                             "}\n";
         ASSERT_NO_THROW(tokenizeAndStringify(code, settingsDefault, false));
+    }
+
+    void atomicTypedefQualifier() {
+        const char code[] = "typedef struct Record { int member; } Record;\n"
+                            "_Atomic Record *pointer_to_atomic;\n"
+                            "typedef _Atomic Record AtomicRecord;\n"
+                            "AtomicRecord typedef_atomic;\n";
+        SimpleTokenizer tokenizer(settings2, *this, false);
+        ASSERT(tokenizer.tokenize(code));
+
+        const Token* pointer = Token::findsimplematch(
+            tokenizer.tokens(), "struct Record * pointer_to_atomic");
+        ASSERT(pointer);
+        ASSERT(pointer->next()->isAtomic());
+
+        const Token* object = Token::findsimplematch(
+            tokenizer.tokens(), "struct Record typedef_atomic");
+        ASSERT(object);
+        ASSERT(object->next()->isAtomic());
     }
 
     void constFunctionPtrTypedef() { // #12135

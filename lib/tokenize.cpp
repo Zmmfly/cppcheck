@@ -703,6 +703,7 @@ namespace {
                 return;
 
             mUsed = true;
+            const bool atomicQualified = tok->isAtomic();
             const bool isFunctionPointer = Tokenizer::isFunctionPointer(mNameToken);
 
             // Special handling for T(...) when T is a pointer
@@ -787,6 +788,8 @@ namespace {
                     tok->next()->column(tok->column());
                     if (!tok->previous()->getMacroName().empty())
                         tok->next()->setMacroName(tok->previous()->getMacroName());
+                    if (!tok->previous()->getMacroArgs().empty())
+                        tok->next()->setMacroArgs(tok->previous()->getMacroArgs());
                     tok->deletePrevious();
                 }
             }
@@ -818,6 +821,12 @@ namespace {
 
             Token* const tok2 = insertTokens(tok, rangeType);
             Token* const tok3 = insertTokens(tok2, mRangeTypeQualifiers);
+
+            // An _Atomic qualifier attached to a typedef name qualifies the
+            // type denoted by that name. Preserve it on the outermost token
+            // when the typedef is expanded.
+            if (atomicQualified)
+                tok2->isAtomic(true);
 
             tok2->originalName(originalname);
             tok3->originalName(originalname);
@@ -1031,6 +1040,7 @@ namespace {
                 to = to->next();
                 to->isSimplifiedTypedef(true);
                 to->isExternC(from->isExternC());
+                to->isAtomic(from->isAtomic());
             }
             return to;
         }
@@ -1067,6 +1077,39 @@ static bool matchCurrentType(const Token* tok, std::map<int, std::string>& types
         return tok->str() == element.second;
     });
 }
+
+unsigned long long Tokenizer::getTypedefAtomicness(const Token* start,
+                                                   const Token* end) const
+{
+    unsigned long long atomicness = 0ULL;
+    unsigned int pointer = 0U;
+    for (const Token* token = start; token && token != end;
+         token = token->next()) {
+        if (token->str() == "*")
+            ++pointer;
+
+        unsigned int atomicPointer = pointer;
+        if (token->str() == "_Atomic" && Token::simpleMatch(token->next(), "(")) {
+            const Token* const closing = token->linkAt(1);
+            for (const Token* inner = token->tokAt(2); inner && inner != closing;
+                 inner = inner->next()) {
+                if (inner->str() == "*")
+                    ++atomicPointer;
+            }
+        }
+        if ((token->str() == "_Atomic" || token->isAtomic()) && atomicPointer <
+                std::numeric_limits<unsigned long long>::digits)
+            atomicness |= 1ULL << atomicPointer;
+
+        for (const TypedefInfo& info : mTypedefInfo) {
+            if ((token->str() == info.name || token->originalName() == info.name) &&
+                    info.atomicness != 0ULL)
+                atomicness |= info.atomicness;
+        }
+    }
+    return atomicness;
+}
+
 
 void Tokenizer::simplifyTypedef()
 {
@@ -1161,6 +1204,8 @@ void Tokenizer::simplifyTypedef()
                 }
                 typedefInfo.used = t.second.isUsed();
                 typedefInfo.isFunctionPointer = isFunctionPointer(t.second.nameToken());
+                typedefInfo.atomicness = getTypedefAtomicness(
+                    typedefToken->next(), t.second.endToken());
                 if (typedefInfo.isFunctionPointer) {
                     const Token* tok = typedefToken;
                     while (tok != t.second.endToken()) {
@@ -1700,6 +1745,7 @@ void Tokenizer::simplifyTypedefCpp()
         }
         typedefInfo.used = false;
         typedefInfo.isFunctionPointer = isFunctionPointer(typeName);
+        typedefInfo.atomicness = getTypedefAtomicness(typeDef->next(), tok);
         if (typedefInfo.isFunctionPointer) {
             const Token* t = typeDef;
             while (t != tok) {
@@ -6260,6 +6306,8 @@ void Tokenizer::dump(std::ostream &out) const
             outs += " externLang=\"C\"";
         if (tok->isExpandedMacro())
             outs += " macroName=\"" + tok->getMacroName() + "\"";
+        if (!tok->getMacroArgs().empty())
+            outs += " macroArgs=\"" + ErrorLogger::toxml(tok->getMacroArgs()) + "\"";
         if (tok->isTemplateArg()) {
             outs += " isTemplateArg=\"true\"";
             outs += " templateArgFileIndex=\"" + std::to_string(tok->templateArgFileIndex()) + "\"";
@@ -6378,6 +6426,88 @@ void Tokenizer::dump(std::ostream &out) const
     out << outs;
     outs.clear();
 
+    const auto updateGenericDepth = [](const Token* token, int& depth) {
+        if (token->str() == "(" || token->str() == "[" || token->str() == "{")
+            ++depth;
+        else if (token->str() == ")" || token->str() == "]" || token->str() == "}")
+            --depth;
+    };
+
+    for (const Token* tok = list.front(); tok; tok = tok->next()) {
+        if (tok->str() != "_Generic" || !tok->next() || tok->next()->str() != "(")
+            continue;
+
+        const Token* const lpar = tok->next();
+        const Token* const rpar = lpar->link();
+        if (!rpar)
+            continue;
+
+        const Token* controllingEnd = rpar;
+        int depth = 0;
+        for (const Token* current = lpar->next(); current && current != rpar; current = current->next()) {
+            if (depth == 0 && current->str() == ",") {
+                controllingEnd = current;
+                break;
+            }
+            updateGenericDepth(current, depth);
+        }
+
+        out << "  <genericselection id=\"" << id_string(tok)
+            << "\" controlling-start=\"" << id_string(lpar->next())
+            << "\" controlling-end=\"" << id_string(controllingEnd)
+            << "\" selection-end=\"" << id_string(rpar) << "\">\n";
+
+        const Token* associationStart = controllingEnd == rpar ? rpar : controllingEnd->next();
+        while (associationStart && associationStart != rpar) {
+            const Token* associationEnd = rpar;
+            const Token* colon = nullptr;
+            depth = 0;
+            for (const Token* current = associationStart; current && current != rpar; current = current->next()) {
+                if (depth == 0) {
+                    if (current->str() == ",") {
+                        associationEnd = current;
+                        break;
+                    }
+                    if (!colon && current->str() == ":")
+                        colon = current;
+                }
+                updateGenericDepth(current, depth);
+            }
+
+            if (colon) {
+                const bool isDefault = associationStart->str() == "default" && associationStart->next() == colon;
+                const std::string associationType = isDefault ? std::string() : ValueType::parseDecl(associationStart, mSettings).dump();
+                unsigned long long associationAtomicness = 0ULL;
+                unsigned int associationPointer = 0U;
+                if (!isDefault) {
+                    for (const Token* current = associationStart; current && current != colon;
+                         current = current->next()) {
+                        if (current->str() == "*")
+                            ++associationPointer;
+                        if (current->isAtomic() && associationPointer <
+                                std::numeric_limits<unsigned long long>::digits)
+                            associationAtomicness |= (1ULL << associationPointer);
+                    }
+                }
+                out << "    <association default=\"" << bool_to_string(isDefault) << "\">\n"
+                    << "      <generic-type start=\"" << id_string(associationStart)
+                    << "\" end=\"" << id_string(colon) << "\"";
+                if (!associationType.empty())
+                    out << " " << associationType;
+                if (associationAtomicness != 0ULL)
+                    out << " valueType-atomicness=\"" << associationAtomicness << "\"";
+                out << "/>\n"
+                    << "      <generic-result start=\"" << id_string(colon->next())
+                    << "\" end=\"" << id_string(associationEnd) << "\"/>\n"
+                    << "    </association>\n";
+            }
+
+            associationStart = associationEnd == rpar ? rpar : associationEnd->next();
+        }
+
+        out << "  </genericselection>\n";
+    }
+
     if (mSymbolDatabase)
         mSymbolDatabase->printXml(out);
 
@@ -6478,6 +6608,11 @@ std::string Tokenizer::dumpTypedefInfo() const
         outs += " isFunctionPointer=\"";
         outs += std::to_string(typedefInfo.isFunctionPointer);
         outs += "\"";
+        if (typedefInfo.atomicness != 0ULL) {
+            outs += " atomicness=\"";
+            outs += std::to_string(typedefInfo.atomicness);
+            outs += "\"";
+        }
         if (toks)
             outs += ">";
         else
@@ -7643,6 +7778,8 @@ void Tokenizer::simplifyVarDecl(Token * tokBegin, const Token * const tokEnd, co
                 endDecl->insertToken(varName->str());
                 if (!varName->getMacroName().empty())
                     endDecl->next()->setMacroName(varName->getMacroName());
+                if (!varName->getMacroArgs().empty())
+                    endDecl->next()->setMacroArgs(varName->getMacroArgs());
                 continue;
             }
             //non-VLA case
@@ -8608,7 +8745,7 @@ static bool isCPPAttribute(const Token * tok)
 
 static bool isAlignAttribute(const Token * tok)
 {
-    return Token::simpleMatch(tok, "alignas (") && tok->linkAt(1);
+    return Token::Match(tok, "alignas|_Alignas (") && tok->linkAt(1);
 }
 
 template<typename T>
@@ -8630,7 +8767,7 @@ static bool isNonMacro(const Token* tok)
         return true;
     if (startsWith(tok->str(), "__")) // attribute/annotation
         return true;
-    if (Token::simpleMatch(tok, "alignas ("))
+    if (Token::Match(tok, "alignas|_Alignas ("))
         return true;
     return false;
 }
@@ -9912,7 +10049,8 @@ void Tokenizer::simplifyCPPAttribute()
             // alignment requirements could be checked here
 
             Token* atok = nullptr;
-            if (Token::Match(tok->previous(), "%name%"))
+            if (Token::Match(tok->previous(), "%name%") &&
+                Token::Match(skipCPPOrAlignAttribute(tok)->next(), ";|,|=|[|{"))
                 atok = tok->previous();
             else if (Token::simpleMatch(tok->previous(), "]")) {
                 atok = tok;
@@ -10029,12 +10167,28 @@ void Tokenizer::simplifyKeyword()
 
             if (mSettings.standards.c >= Standards::C11) {
                 while (tok->str() == "_Atomic") {
-                    if (Token::simpleMatch(tok->next(), "(")) {
-                        tok->linkAt(1)->deleteThis();
+                    Token* atomicTypeToken = nullptr;
+                    const bool parenthesized = Token::simpleMatch(tok->next(), "(");
+                    if (parenthesized) {
+                        Token* const closing = tok->linkAt(1);
+                        for (Token* temp = tok->tokAt(2); temp && temp != closing;
+                             temp = temp->next()) {
+                            if (!atomicTypeToken || temp->str() == "*")
+                                atomicTypeToken = temp;
+                        }
+                        closing->deleteThis();
                         tok->next()->deleteThis();
+                    } else if (tok->previous() && tok->previous()->str() == "*") {
+                        atomicTypeToken = tok->previous();
+                    } else {
+                        atomicTypeToken = tok->next();
                     }
-                    for (Token* temp: getTypeTokens())
-                        temp->isAtomic(true);
+                    if (atomicTypeToken)
+                        atomicTypeToken->isAtomic(true);
+                    if (!parenthesized) {
+                        for (Token* temp: getTypeTokens())
+                            temp->isAtomic(true);
+                    }
                     tok->deleteThis();
                 }
             }

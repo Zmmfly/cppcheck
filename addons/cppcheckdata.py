@@ -169,6 +169,8 @@ class ValueType:
         bits             bit count for bit-fields, otherwise None
         pointer
         constness
+        volatileness
+        atomicness       Bit mask of _Atomic qualification levels (generic associations)
         reference
         typeScopeId
         originalTypeName bool/const char */long/char */size_t/int/double/std::string/..
@@ -180,6 +182,8 @@ class ValueType:
     sign = None
     bits = None
     constness = 0
+    volatileness = 0
+    atomicness = 0
     pointer = 0
     typeScopeId = None
     typeScope = None
@@ -192,6 +196,8 @@ class ValueType:
         self.bits = int(self.bits) if self.bits else None
         self.pointer = int(element.get('valueType-pointer', 0))
         self.constness = int(element.get('valueType-constness', 0))
+        self.volatileness = int(element.get('valueType-volatileness', 0))
+        self.atomicness = int(element.get('valueType-atomicness', 0))
         self.reference = element.get('valueType-reference')
         self.typeScopeId = element.get('valueType-typeScope')
         self.originalTypeName = element.get('valueType-originalTypeName')
@@ -200,7 +206,7 @@ class ValueType:
 
     def __repr__(self):
         attrs = ["type", "sign", "bits", "typeScopeId", "originalTypeName",
-                  "constness", "pointer"]
+                  "constness", "volatileness", "atomicness", "pointer"]
         return "{}({})".format(
             "ValueType",
             ", ".join(("{}={}".format(a, repr(getattr(self, a))) for a in attrs))
@@ -218,6 +224,47 @@ class ValueType:
 
     def isEnum(self):
         return self.typeScope and self.typeScope.type == "Enum"
+
+
+class GenericAssociation:
+    def __init__(self, element):
+        self.isDefault = element.get('default') == 'true'
+        self.typeStartId = None
+        self.typeEndId = None
+        self.resultStartId = None
+        self.resultEndId = None
+        self.typeStart = None
+        self.typeEnd = None
+        self.resultStart = None
+        self.resultEnd = None
+        self.valueType = None
+
+    def setId(self, IdMap):
+        self.typeStart = IdMap.get(self.typeStartId)
+        self.typeEnd = IdMap.get(self.typeEndId)
+        self.resultStart = IdMap.get(self.resultStartId)
+        self.resultEnd = IdMap.get(self.resultEndId)
+        if self.valueType:
+            self.valueType.setId(IdMap)
+
+
+class GenericSelection:
+    def __init__(self, element):
+        self.Id = element.get('id')
+        self.controllingStartId = element.get('controlling-start')
+        self.controllingEndId = element.get('controlling-end')
+        self.selectionEndId = element.get('selection-end')
+        self.associations = []
+        self.controllingStart = None
+        self.controllingEnd = None
+        self.selectionEnd = None
+
+    def setId(self, IdMap):
+        self.controllingStart = IdMap.get(self.controllingStartId)
+        self.controllingEnd = IdMap.get(self.controllingEndId)
+        self.selectionEnd = IdMap.get(self.selectionEndId)
+        for assoc in self.associations:
+            assoc.setId(IdMap)
 
 
 class Token:
@@ -317,6 +364,7 @@ class Token:
     isUnsigned = False
     isSigned = False
     macroName = None
+    macroArgs = None
     isExpandedMacro = False
     isRemovedVoidParameter = False
     isSplittedVarDeclComma = False
@@ -324,6 +372,7 @@ class Token:
     isImplicitInt = False
     isComplex = False
     isRestrict = False
+    isAtomic = False
     isAttributeExport = False
     isAnonymous = False
     exprId = None
@@ -336,6 +385,7 @@ class Token:
     values = None
     impossible_values = None
     valueType = None
+    alignas = None
 
     typeScopeId = None
     typeScope = None
@@ -393,6 +443,10 @@ class Token:
             self.isCast = True
         self.externLang = element.get('externLang')
         self.macroName = element.get('macroName')
+        self.macroArgs = element.get('macroArgs')
+        self.alignas = [value for value in
+                        (element.get('alignas'), element.get('alignas2'))
+                        if value is not None]
         if self.macroName or element.get('isExpandedMacro'):
             self.isExpandedMacro = True
         if element.get('isRemovedVoidParameter'):
@@ -407,6 +461,8 @@ class Token:
             self.isComplex = True
         if element.get('isRestrict'):
             self.isRestrict = True
+        if element.get('isAtomic'):
+            self.isAtomic = True
         if element.get('isAttributeExport'):
             self.isAttributeExport = True
         if element.get('isAnonymous'):
@@ -823,11 +879,13 @@ class TypedefInfo:
     file = None
     linenr = None
     column = None
+    atomicness = 0
 
     def __init__(self, element):
         self.name = element.get('name')
         _load_location(self, element)
         self.used = (element.get('used') == '1')
+        self.atomicness = int(element.get('atomicness', 0))
 
 class Value:
     """
@@ -1015,8 +1073,8 @@ class Suppression:
 class Configuration:
     """
     Configuration class
-    This class contains the directives, tokens, scopes, functions,
-    variables, value flows, and suppressions for one configuration.
+    This class contains the directives, tokens, generic selections, scopes,
+    functions, variables, value flows, and suppressions for one configuration.
 
     Attributes:
         name          Name of the configuration, "" for default
@@ -1024,6 +1082,7 @@ class Configuration:
         macro_usage   List of used macros
         preprocessor_if_conditions  List of preprocessor if conditions that was evaluated during preprocessing
         tokenlist     List of Token items
+        genericSelections  List of GenericSelection items
         scopes        List of Scope items
         containers    List of Container items
         functions     List of Function items
@@ -1037,6 +1096,7 @@ class Configuration:
     macro_usage = []
     preprocessor_if_conditions = []
     tokenlist = []
+    genericSelections = []
     scopes = []
     containers = []
     functions = []
@@ -1052,6 +1112,7 @@ class Configuration:
         self.macro_usage = []
         self.preprocessor_if_conditions = []
         self.tokenlist = []
+        self.genericSelections = []
         self.scopes = []
         self.containers = []
         self.functions = []
@@ -1098,6 +1159,8 @@ class Configuration:
             variable.setId(IdMap)
         for variable in arguments:
             variable.setId(IdMap)
+        for gs in self.genericSelections:
+            gs.setId(IdMap)
 
     def setIdMap(self, functions_arguments):
         """Set relationships between objects stored in this configuration.
@@ -1283,6 +1346,8 @@ class CppcheckData:
         cfg_arguments = []  # function arguments for Configuration node initialization
         cfg_function = None
         cfg_valueflow = None
+        cfg_generic = None
+        cfg_generic_assoc = None
 
         # Iterating <varlist> in a <scope>.
         iter_scope_varlist = False
@@ -1343,6 +1408,22 @@ class CppcheckData:
                 continue
             elif node.tag == 'token' and event == 'start' and not iter_directive and not iter_typedef_info:
                 cfg.tokenlist.append(Token(node))
+
+            # Parse generic selections
+            elif node.tag == 'genericselection' and event == 'start':
+                cfg_generic = GenericSelection(node)
+                cfg.genericSelections.append(cfg_generic)
+            elif node.tag == 'association' and event == 'start':
+                cfg_generic_assoc = GenericAssociation(node)
+                cfg_generic.associations.append(cfg_generic_assoc)
+            elif node.tag == 'generic-type' and event == 'start':
+                cfg_generic_assoc.typeStartId = node.get('start')
+                cfg_generic_assoc.typeEndId = node.get('end')
+                if node.get('valueType-type'):
+                    cfg_generic_assoc.valueType = ValueType(node)
+            elif node.tag == 'generic-result' and event == 'start':
+                cfg_generic_assoc.resultStartId = node.get('start')
+                cfg_generic_assoc.resultEndId = node.get('end')
 
             # Parse scopes
             elif node.tag == 'scopes' and event == 'start':

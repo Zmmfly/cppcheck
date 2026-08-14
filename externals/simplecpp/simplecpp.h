@@ -156,7 +156,7 @@ namespace simplecpp {
         }
 
         Token(const Token &tok) :
-            macro(tok.macro), op(tok.op), comment(tok.comment), name(tok.name), number(tok.number), whitespaceahead(tok.whitespaceahead), location(tok.location), string(tok.string), mExpandedFrom(tok.mExpandedFrom) {}
+            macro(tok.macro), macroArgs(tok.macroArgs), op(tok.op), comment(tok.comment), name(tok.name), number(tok.number), whitespaceahead(tok.whitespaceahead), location(tok.location), string(tok.string), mExpandedFrom(tok.mExpandedFrom) {}
 
         Token &operator=(const Token &tok) = delete;
 
@@ -177,6 +177,8 @@ namespace simplecpp {
         }
 
         TokenString macro;
+        /** Macro-parameter expansion markers, separated by ';'. */
+        TokenString macroArgs;
         char op;
         bool comment;
         bool name;
@@ -212,6 +214,13 @@ namespace simplecpp {
         }
         void markExpandedFrom(const Macro* m) {
             mExpandedFrom.insert(m);
+        }
+        void addMacroArg(const TokenString &marker) {
+            if (marker.empty())
+                return;
+            if (!macroArgs.empty())
+                macroArgs += ';';
+            macroArgs += marker;
         }
 
         void printAll() const;

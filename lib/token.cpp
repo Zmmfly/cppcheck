@@ -2636,6 +2636,7 @@ const ValueFlow::Value* Token::getContainerSizeValue(const MathLib::bigint val) 
 Token::Impl::~Impl()
 {
     delete mMacroName;
+    delete mMacroArgs;
     delete mOriginalName;
     delete mValueType;
     delete mValues;

@@ -2221,8 +2221,14 @@ namespace simplecpp {
             if (variadic && argnr + 1U >= parametertokens.size())
                 return true;
 
-            for (const Token *partok = parametertokens[argnr]->next; partok != parametertokens[argnr + 1U]; partok = partok->next)
+            const std::string marker = name() + ":" + args[argnr] + ":" +
+                                       std::to_string(tok->location.fileIndex) + ":" +
+                                       std::to_string(tok->location.line) + ":" +
+                                       std::to_string(tok->location.col);
+            for (const Token *partok = parametertokens[argnr]->next; partok != parametertokens[argnr + 1U]; partok = partok->next) {
                 output.push_back(new Token(*partok));
+                output.back()->addMacroArg(marker);
+            }
 
             return true;
         }
@@ -2235,6 +2241,11 @@ namespace simplecpp {
                 return false;
             if (variadic && argnr + 1U >= parametertokens.size()) // empty variadic parameter
                 return true;
+            const std::string marker = name() + ":" + args[argnr] + ":" +
+                                       std::to_string(tok->location.fileIndex) + ":" +
+                                       std::to_string(tok->location.line) + ":" +
+                                       std::to_string(tok->location.col);
+            Token * const outputEnd = output.back();
             for (const Token *partok = parametertokens[argnr]->next; partok != parametertokens[argnr + 1U];) {
                 const MacroMap::const_iterator it = macros.find(partok->str());
                 if (it != macros.end() && !partok->isExpandedFrom(&it->second) && (partok->str() == name() || expandedmacros.find(partok->str()) == expandedmacros.end())) {
@@ -2247,6 +2258,8 @@ namespace simplecpp {
                     partok = partok->next;
                 }
             }
+            for (Token *expanded = outputEnd ? outputEnd->next : output.front(); expanded; expanded = expanded->next)
+                expanded->addMacroArg(marker);
             if (tok->whitespaceahead && output.back())
                 output.back()->whitespaceahead = true;
             return true;

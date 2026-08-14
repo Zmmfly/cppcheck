@@ -706,9 +706,13 @@ private:
         int tagColumn{-1};
         bool used{};
         bool isFunctionPointer{};
+        unsigned long long atomicness{};
         std::vector<TypedefToken> typedefInfoTokens;
     };
     std::vector<TypedefInfo> mTypedefInfo;
+
+    unsigned long long getTypedefAtomicness(const Token* start,
+                                            const Token* end) const;
 
     std::list<Directive> mDirectives;
 

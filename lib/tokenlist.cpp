@@ -238,6 +238,8 @@ void TokenList::addtoken(const Token *tok)
             mTokensFrontBack->back->originalName(tok->originalName());
         if (!tok->getMacroName().empty())
             mTokensFrontBack->back->setMacroName(tok->getMacroName());
+        if (!tok->getMacroArgs().empty())
+            mTokensFrontBack->back->setMacroArgs(tok->getMacroArgs());
     }
 
     mTokensFrontBack->back->flags(tok->flags());
@@ -245,6 +247,8 @@ void TokenList::addtoken(const Token *tok)
     mTokensFrontBack->back->column(tok->column());
     mTokensFrontBack->back->fileIndex(tok->fileIndex());
     mTokensFrontBack->back->tokType(tok->tokType());
+    if (!tok->getMacroArgs().empty())
+        mTokensFrontBack->back->setMacroArgs(tok->getMacroArgs());
 }
 
 
@@ -267,6 +271,10 @@ Token *TokenList::copyTokens(Token *dest, const Token *first, const Token *last,
         tok2->flags(tok->flags());
         tok2->varId(tok->varId());
         tok2->setTokenDebug(tok->getTokenDebug());
+        if (!tok->getMacroName().empty())
+            tok2->setMacroName(tok->getMacroName());
+        if (!tok->getMacroArgs().empty())
+            tok2->setMacroArgs(tok->getMacroArgs());
 
         // Check for links and fix them up
         if (Token::Match(tok2, "(|[|{"))
@@ -319,6 +327,8 @@ void TokenList::insertTokens(Token *dest, const Token *src, nonneg int n)
         dest->flags(src->flags());
         if (!src->getMacroName().empty())
             dest->setMacroName(src->getMacroName());
+        if (!src->getMacroArgs().empty())
+            dest->setMacroArgs(src->getMacroArgs());
         src  = src->next();
         --n;
     }
@@ -401,6 +411,8 @@ void TokenList::createTokens(simplecpp::TokenList&& tokenList)
         mTokensFrontBack->back->column(tok->location.col);
         if (!tok->macro.empty())
             mTokensFrontBack->back->setMacroName(tok->macro);
+        if (!tok->macroArgs.empty())
+            mTokensFrontBack->back->setMacroArgs(tok->macroArgs);
 
         tok = tok->next;
         if (tok)
